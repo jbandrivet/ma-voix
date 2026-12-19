@@ -6,7 +6,7 @@ seulement de grands symboles (l'aidant peut faire écrire les phrases dessous). 
 Se pilote au toucher, en restant sur un symbole, ou avec un ou deux contacts
 (le cadre orange défile, comme dans ACAT d'Intel).
 
-Les réglages de l'aidant s'ouvrent avec Ctrl+Maj+A, ou en restant appuyé
+Les réglages de l'aidant s'ouvrent depuis l'écran de départ, avec Ctrl+Maj+A, ou en restant appuyé
 5 secondes en haut à droite de l'écran. La petite flèche au même endroit
 sert à sortir du logiciel : elle demande un code à 4 chiffres.
 """
@@ -35,7 +35,7 @@ from ctypes import POINTER, byref, c_double, c_char_p, c_int, c_ubyte, c_uint, c
 from functools import lru_cache
 from io import BytesIO
 
-VERSION = "1.8"
+VERSION = "1.9"
 NOM_PAQUET = "ma-voix"
 
 DEPOT = "jbandrivet/ma-voix"
@@ -108,6 +108,7 @@ TOURS_AVANT_ACCUEIL = 3     # tours de défilement sans choix avant de revenir �
 DUREE_COIN = 5000           # ms d'appui en haut à droite pour ouvrir les réglages
 DUREE_CODE = 20000          # ms sans rien taper avant que le pavé du code se referme : la personne
                             # ne doit pas rester sans ses symboles
+DUREE_DEPART = 15           # s : sans choix au démarrage, les symboles s'ouvrent tout seuls
 DELAI_ARRET = 2000          # ms avant de pouvoir couper l'alarme : des appuis répétés dans la panique
                             # ne doivent pas couper l'appel à l'aide
 
@@ -557,6 +558,24 @@ def bouton_sortie(t):
     return im.resize((t, t), Image.LANCZOS)
 
 
+def icone_reglages(t):
+    """Une roue dentée."""
+    k = 4
+    s = t * k
+    im = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    brun, c = rgb(BRUN_HAUT) + (255,), s / 2
+    for n in range(8):
+        a = math.pi * n / 4
+        ux, uy = math.cos(a), math.sin(a)
+        pts = [(c + ux * q - uy * l, c + uy * q + ux * l) for q, l in
+               ((s * .28, s * .10), (s * .46, s * .07), (s * .46, -s * .07), (s * .28, -s * .10))]
+        d.polygon(pts, fill=brun)
+    d.ellipse((s * .16, s * .16, s * .84, s * .84), fill=brun)
+    d.ellipse((s * .34, s * .34, s * .66, s * .66), fill=(0, 0, 0, 0))
+    return im.resize((t, t), Image.LANCZOS)
+
+
 def icone(t):
     """Une bulle de parole orange avec un sourire."""
     k = 4
@@ -801,10 +820,53 @@ def style_human(root):
     st.configure("TLabelframe.Label", background=BG, font=("DejaVu Sans", 10, "bold"))
     st.configure("Note.TLabel", foreground="#6B5D4D")
     st.configure("Alerte.TLabel", foreground="#A40000")
+    st.configure("Depart.TButton", font=("DejaVu Sans", 17, "bold"), padding=(20, 30))
     st.configure("Code.TButton", font=("DejaVu Sans", 22, "bold"), padding=(6, 12))
     st.configure("Maj.TButton", background=SEL, foreground="#FFFFFF", bordercolor="#B85F15")
     st.map("Maj.TButton", background=[("pressed", "#B85F15"), ("active", "#F09A50")],
            foreground=[("active", "#FFFFFF")])
+
+
+class Depart(ttk.Frame):
+    """Au démarrage : les symboles ou les réglages. Sans réponse, les symboles s'ouvrent tout seuls,
+    pour qu'une personne seule devant l'écran ne reste pas sans sa voix."""
+
+    def __init__(self, app):
+        super().__init__(app.root)
+        self.app = app
+        self.reste = DUREE_DEPART
+        tk.Label(self, text="  Ma Voix", anchor="w", fg="white", bg=BRUN_BAS,
+                 font=("DejaVu Sans", 13, "bold"), pady=8).pack(fill="x")
+        tk.Frame(self, bg=SEL, height=3).pack(fill="x")
+        self.compte = ttk.Label(self, style="Note.TLabel", font=("DejaVu Sans", 12), anchor="center")
+        self.compte.pack(side="bottom", fill="x", pady=(0, 24))
+        c = ttk.Frame(self, padding=24)
+        c.pack(fill="both", expand=True)
+        c.rowconfigure(0, weight=1)
+        self.images = [ImageTk.PhotoImage(icone(180)), ImageTk.PhotoImage(icone_reglages(180))]
+        for n, (texte, action) in enumerate((("Parler avec les symboles", app.partir),
+                                             ("Réglages de l'aidant", app.ouvrir_reglages))):
+            c.columnconfigure(n, weight=1, uniform="d")
+            ttk.Button(c, text=texte, image=self.images[n], compound="top", style="Depart.TButton",
+                       takefocus=0, command=action).grid(row=0, column=n, sticky="nsew", padx=12)
+        self.place(x=0, y=0, relwidth=1, relheight=1)
+        self.job = None
+        self.compter()
+
+    def compter(self):
+        if self.reste <= 0:
+            self.job = None
+            self.app.partir()
+            return
+        self.compte.configure(text=f"Sans choix, les symboles s'ouvrent dans {self.reste} s")
+        self.reste -= 1
+        self.job = self.after(1000, self.compter)
+
+    def destroy(self):
+        if self.job:
+            self.after_cancel(self.job)
+            self.job = None
+        super().destroy()
 
 
 class PaveCode(tk.Frame):
@@ -886,6 +948,7 @@ class Appli:
         self.confirmation = False
         self.panneau = None
         self.pave = None            # le pavé du code, quand il est ouvert
+        self.depart = None          # l'écran de départ, tant qu'on n'a pas choisi
         self.apprendre = None
         self.dernier_contact = 0.0
         self.touches = {}
@@ -909,7 +972,19 @@ class Appli:
         if self.r["premier_lancement"]:
             self.root.after(200, self.ouvrir_reglages)
         else:
-            self.root.after(100, self.afficher, "accueil")
+            self.depart = Depart(self)
+
+    def partir(self):
+        """Quitte l'écran de départ pour les symboles."""
+        self.fermer_depart()
+        self.dernier_contact = time.monotonic()     # ce même appui ne choisit rien
+        self.root.focus_force()
+        self.afficher("accueil")
+
+    def fermer_depart(self):
+        if self.depart:
+            self.depart.destroy()
+            self.depart = None
 
     def dessin(self, it, w, h, actif=False):
         return rendu_case(it, w, h, actif, phrase(it, self.r) if self.r["ecrire"] else None)
@@ -1127,7 +1202,7 @@ class Appli:
         return [[i] for i in pleines]
 
     def demarrer_scan(self):
-        if self.r["mode"] not in ("un", "deux") or self.pave:
+        if self.r["mode"] not in ("un", "deux") or self.pave or self.depart:
             return
         self.groupes = self.groupes_depart()
         self.gi, self.tours, self.sous_groupe = 0, 0, False
@@ -1263,6 +1338,9 @@ class Appli:
         if self.apprendre:
             self.apprendre(k)
             return
+        if self.depart:                 # un contact branché comme une touche : la personne veut parler
+            self.partir()
+            return
         if self.pave:
             self.pave.touche(e)
             return
@@ -1331,6 +1409,7 @@ class Appli:
         if self.panneau is not None:
             return
         self._relache(None)
+        self.fermer_depart()
         if self.pave:
             self.pave.destroy()
             self.pave = None
@@ -1383,7 +1462,7 @@ class Reglages(ttk.Frame):
         haut.pack(fill="x")
         tk.Frame(self, bg=SEL, height=3).pack(fill="x")
         ttk.Label(self, style="Note.TLabel", padding=(12, 8, 12, 0),
-                  text="Pour revenir ici : Ctrl+Maj+A, ou rester appuyé 5 secondes en haut à droite de l'écran."
+                  text="Pour revenir ici : au démarrage du logiciel, Ctrl+Maj+A, ou rester appuyé 5 secondes en haut à droite de l'écran."
                   ).pack(fill="x")
         d = app.voix.diagnostic()
         if d:

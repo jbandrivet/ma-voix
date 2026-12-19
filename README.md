@@ -29,7 +29,10 @@ Pour Ubuntu ou Debian sur un PC 64 bits. Voir [comment l'installer](#installer).
 
 ### Pour l'aidant
 
-Les réglages s'ouvrent au premier lancement. Ensuite : **Ctrl+Maj+A**, ou rester appuyé 5 secondes en haut à droite de l'écran.
+Au démarrage, Ma Voix demande : **Parler avec les symboles** ou **Réglages de l'aidant**. Sans choix, les symboles s'ouvrent
+tout seuls au bout de 15 secondes. Au tout premier lancement, les réglages s'ouvrent directement.
+
+Pendant l'utilisation, les réglages s'ouvrent avec **Ctrl+Maj+A**, ou rester appuyé 5 secondes en haut à droite de l'écran.
 
 L'aidant peut changer les phrases, supprimer ce qui ne convient pas, mettre de vraies photos de la famille,
 chercher d'autres symboles sur internet, choisir 4, 6, 9 ou 12 symboles par écran, faire écrire les phrases,
