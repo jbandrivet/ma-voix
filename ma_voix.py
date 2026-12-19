@@ -8,7 +8,8 @@ Se pilote au toucher, en restant sur un symbole, ou avec un ou deux contacts
 
 Les réglages de l'aidant s'ouvrent depuis l'écran de départ, avec Ctrl+Maj+A, ou en restant appuyé
 5 secondes en haut à droite de l'écran. La petite flèche au même endroit
-sert à sortir du logiciel : elle demande un code à 4 chiffres.
+sert à sortir du logiciel. Les réglages et la sortie demandent un code à 4 chiffres.
+Code oublié : « ma-voix --code-oublie » dans un terminal remet 0000.
 """
 import array
 import atexit
@@ -35,7 +36,7 @@ from ctypes import POINTER, byref, c_double, c_char_p, c_int, c_ubyte, c_uint, c
 from functools import lru_cache
 from io import BytesIO
 
-VERSION = "1.9"
+VERSION = "1.10"
 NOM_PAQUET = "ma-voix"
 
 DEPOT = "jbandrivet/ma-voix"
@@ -845,7 +846,7 @@ class Depart(ttk.Frame):
         c.rowconfigure(0, weight=1)
         self.images = [ImageTk.PhotoImage(icone(180)), ImageTk.PhotoImage(icone_reglages(180))]
         for n, (texte, action) in enumerate((("Parler avec les symboles", app.partir),
-                                             ("Réglages de l'aidant", app.ouvrir_reglages))):
+                                             ("Réglages de l'aidant", app.demander_reglages))):
             c.columnconfigure(n, weight=1, uniform="d")
             ttk.Button(c, text=texte, image=self.images[n], compound="top", style="Depart.TButton",
                        takefocus=0, command=action).grid(row=0, column=n, sticky="nsew", padx=12)
@@ -854,6 +855,8 @@ class Depart(ttk.Frame):
         self.compter()
 
     def compter(self):
+        if self.app.pave:               # l'aidant tape son code : on attend
+            self.reste = DUREE_DEPART
         if self.reste <= 0:
             self.job = None
             self.app.partir()
@@ -870,16 +873,17 @@ class Depart(ttk.Frame):
 
 
 class PaveCode(tk.Frame):
-    """Demande le code pour sortir, par-dessus les symboles. Des boutons ttk : ils répondent au doigt."""
+    """Demande le code de l'aidant, par-dessus l'écran. Des boutons ttk : ils répondent au doigt."""
 
-    def __init__(self, app):
+    def __init__(self, app, titre, action):
         super().__init__(app.root, bg=BRUN_BAS, padx=3, pady=3)
-        self.app = app
+        self.app, self.action = app, action
+        app.r["code"] = charger_reglages()["code"]      # --code-oublie a pu le changer entre-temps
         self.saisie = ""
         self.job = None
         c = ttk.Frame(self, padding=14)
         c.pack()
-        ttk.Label(c, text="Code pour sortir", font=("DejaVu Sans", 13, "bold")).grid(row=0, column=0, columnspan=3)
+        ttk.Label(c, text=titre, font=("DejaVu Sans", 13, "bold")).grid(row=0, column=0, columnspan=3)
         self.points = ttk.Label(c, font=("DejaVu Sans", 26))
         self.points.grid(row=1, column=0, columnspan=3, pady=(4, 8))
         for n, t in enumerate("123456789✕0←"):
@@ -905,7 +909,7 @@ class PaveCode(tk.Frame):
         if len(self.saisie) < 4:
             self.montrer()
         elif self.saisie == self.app.r["code"]:
-            self.app.quitter()
+            self.action()
         else:                       # faux : points vides et rouges
             self.saisie = ""
             self.montrer(faux=True)
@@ -965,7 +969,7 @@ class Appli:
         self.canvas.bind("<Leave>", lambda e: self._attente_zero())
         self.root.bind("<KeyPress>", self._touche)
         self.root.bind("<KeyRelease>", self._touche_relachee)
-        self.root.protocol("WM_DELETE_WINDOW", self.ouvrir_reglages)
+        self.root.protocol("WM_DELETE_WINDOW", self.demander_reglages)
 
         self.plein_ecran(self.r["plein_ecran"])
         self.voix.preparer(toutes_les_phrases(self.t, self.r["genre"]))
@@ -976,6 +980,7 @@ class Appli:
 
     def partir(self):
         """Quitte l'écran de départ pour les symboles."""
+        self._oublier_pave()
         self.fermer_depart()
         self.dernier_contact = time.monotonic()     # ce même appui ne choisit rien
         self.root.focus_force()
@@ -1277,7 +1282,7 @@ class Appli:
             self.fermer_code()
             return
         if self._dans_le_coin(e.x, e.y):
-            self.job_coin = self.root.after(DUREE_COIN, self.ouvrir_reglages)
+            self.job_coin = self.root.after(DUREE_COIN, self.demander_reglages)
             return
         if self.r["mode"] in ("un", "deux"):
             self.contact("B" if e.num == 3 else "A")
@@ -1301,9 +1306,13 @@ class Appli:
             if e is not None and e.x >= self.rectangle_sortie()[0] - 8 and self._dans_le_coin(e.x, e.y):
                 self.ouvrir_code()
 
-    # ---- sortir avec le code
+    # ---- le code : pour sortir et pour les réglages
 
-    def ouvrir_code(self):
+    def demander_reglages(self):
+        self._relache(None)
+        self.ouvrir_code("Code pour les réglages", self.ouvrir_reglages)
+
+    def ouvrir_code(self, titre="Code pour sortir", action=None):
         if self.pave or self.panneau is not None:
             return
         self._annuler_scan()
@@ -1311,13 +1320,17 @@ class Appli:
         if self.job_arret_att:
             self.root.after_cancel(self.job_arret_att)
             self.job_arret_att = None
-        self.pave = PaveCode(self)      # une alarme en cours continue de sonner dessous
+        self.pave = PaveCode(self, titre, action or self.quitter)      # une alarme en cours continue de sonner dessous
+
+    def _oublier_pave(self):
+        if self.pave:
+            self.pave.destroy()
+            self.pave = None
 
     def fermer_code(self):
         if not self.pave:
             return
-        self.pave.destroy()
-        self.pave = None
+        self._oublier_pave()
         self.dernier_contact = time.monotonic()     # ce même appui ne choisit rien
         if not self.confirmation and self.panneau is None:
             self.afficher()             # le défilement repart
@@ -1325,7 +1338,7 @@ class Appli:
     def _touche(self, e):
         k = e.keysym
         if e.state & 0x4 and k.lower() == "a":
-            self.ouvrir_reglages()
+            self.demander_reglages()
             return
         if k in MODIFICATEURS:
             return
@@ -1338,11 +1351,11 @@ class Appli:
         if self.apprendre:
             self.apprendre(k)
             return
-        if self.depart:                 # un contact branché comme une touche : la personne veut parler
-            self.partir()
-            return
         if self.pave:
             self.pave.touche(e)
+            return
+        if self.depart:                 # un contact branché comme une touche : la personne veut parler
+            self.partir()
             return
         if self.r["mode"] == "un":
             self.contact("A")
@@ -1410,9 +1423,7 @@ class Appli:
             return
         self._relache(None)
         self.fermer_depart()
-        if self.pave:
-            self.pave.destroy()
-            self.pave = None
+        self._oublier_pave()
         self._annuler_scan()
         self._attente_zero()
         self._oublier_arret()
@@ -1624,10 +1635,11 @@ class Reglages(ttk.Frame):
         ttk.Checkbutton(d, text="Lancer au démarrage de l'ordinateur", variable=v2,
                         command=lambda: self.demarrage(v2.get())).pack(anchor="w", pady=2)
 
-        s = ttk.LabelFrame(d, text="Sortir du logiciel", padding=8)
+        s = ttk.LabelFrame(d, text="Code de l'aidant", padding=8)
         s.pack(fill="x", pady=(10, 0))
         ttk.Label(s, style="Note.TLabel",
-                  text="La petite flèche en haut à droite de l'écran demande ce code avant de fermer Ma Voix."
+                  text="Ce code est demandé pour ouvrir ces réglages, et pour sortir avec la petite flèche en haut à droite.\n"
+                       "Notez-le : pour remettre 0000, il faut taper « ma-voix --code-oublie » dans un terminal."
                   ).pack(anchor="w")
         l4 = ttk.Frame(s)
         l4.pack(anchor="w", pady=(6, 0))
@@ -2299,6 +2311,10 @@ class RechercheSymbole(tk.Toplevel):
 def main():
     if "--version" in sys.argv:
         print("Ma Voix", VERSION)
+        return
+    if "--code-oublie" in sys.argv:
+        ecrire_json(F_REGLAGES, dict(charger_reglages(), code=REGLAGES["code"]))
+        print("Le code est de nouveau", REGLAGES["code"])
         return
     if "--preparer-sons" in sys.argv:
         preparer_sons(sys.argv[sys.argv.index("--preparer-sons") + 1])

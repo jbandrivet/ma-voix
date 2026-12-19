@@ -38,9 +38,11 @@ L'aidant peut changer les phrases, supprimer ce qui ne convient pas, mettre de v
 chercher d'autres symboles sur internet, choisir 4, 6, 9 ou 12 symboles par écran, faire écrire les phrases,
 et régler le masculin ou le féminin.
 
-**Pour sortir du logiciel** : la petite flèche en haut à droite. Elle demande un code à 4 chiffres, **0000** au départ,
-qui se change dans les réglages, onglet Écran. Le pavé du code se referme tout seul au bout de 20 secondes.
-Les réglages, eux, ne demandent pas de code : c'est là qu'on retrouve un code oublié.
+**Pour sortir du logiciel** : la petite flèche en haut à droite.
+
+**Un code à 4 chiffres** est demandé pour sortir et pour ouvrir les réglages. C'est **0000** au départ, et il se change dans
+les réglages, onglet Écran. Le pavé du code se referme tout seul au bout de 20 secondes.
+Code oublié : ouvrez un terminal et tapez `ma-voix --code-oublie`, le code redevient 0000. Les autres réglages ne changent pas.
 
 ![Les réglages des symboles](docs/reglages-symboles.png)
 
