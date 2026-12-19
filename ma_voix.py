@@ -36,7 +36,7 @@ from ctypes import POINTER, byref, c_double, c_char_p, c_int, c_ubyte, c_uint, c
 from functools import lru_cache
 from io import BytesIO
 
-VERSION = "1.10"
+VERSION = "1.11"
 NOM_PAQUET = "ma-voix"
 
 DEPOT = "jbandrivet/ma-voix"
@@ -804,6 +804,8 @@ def style_human(root):
     for genre in ("TRadiobutton", "TCheckbutton"):
         st.configure(genre, font=("DejaVu Sans", 11), indicatorsize=20, indicatormargin=(2, 3, 10, 3), padding=(2, 3))
     st.configure("TScale", sliderthickness=26, sliderlength=40, arrowsize=26)
+    st.map("TScale", troughcolor=[("disabled", BG)], bordercolor=[("disabled", "#D6CFC6")],
+           darkcolor=[("disabled", "#E4DED7")], lightcolor=[("disabled", BG)])
     st.configure("TScrollbar", arrowsize=24, width=24)
     st.map("TButton", background=[("pressed", "#D9D1C7"), ("active", "#F9F7F4")],
            bordercolor=[("focus", "#B88A5C")])
@@ -1491,6 +1493,7 @@ class Reglages(ttk.Frame):
         self.l_maj.pack(side="left")
         self.verifier_maj(discret=True)
 
+        self.selon_mode = []        # (réglage, façons de choisir où il sert) : grisé dans les autres
         nb = ttk.Notebook(self)
         nb.pack(fill="both", expand=True, padx=10, pady=(6, 0))
         nb.add(self.onglet_acces(nb), text="Comment choisir")
@@ -1499,6 +1502,11 @@ class Reglages(ttk.Frame):
         nb.add(self.onglet_voix(nb), text="Voix")
         nb.add(Editeur(nb, app), text="Symboles")
         nb.add(self.onglet_apropos(nb), text="À propos")
+        self.griser()
+
+    def griser(self):
+        for w, modes in self.selon_mode:
+            w.state(["!disabled" if self.r["mode"] in modes else "disabled"])
 
     def verifier_maj(self, discret=False):
         self.b_maj.state(["disabled"])
@@ -1548,10 +1556,11 @@ class Reglages(ttk.Frame):
         self.r[cle] = valeur
         self.app.sauver()
 
-    def curseur(self, parent, texte, cle, mini, maxi, unite="s", pas=0.1):
+    def curseur(self, parent, texte, cle, mini, maxi, unite="s", pas=0.1, modes=None):
         ligne = ttk.Frame(parent)
         ligne.pack(fill="x", pady=5)
-        ttk.Label(ligne, text=texte, width=44).pack(side="left")
+        nom = ttk.Label(ligne, text=texte, width=44)
+        nom.pack(side="left")
         val = ttk.Label(ligne, width=8, anchor="e")
         val.pack(side="right")
 
@@ -1565,6 +1574,8 @@ class Reglages(ttk.Frame):
         s.pack(side="left", fill="x", expand=True, padx=8)
         s.bind("<ButtonRelease-1>", lambda e: self.app.sauver())
         bouger(self.r[cle])
+        if modes:
+            self.selon_mode += [(w, modes) for w in (nom, val, s)]
         return s
 
     def case_a_cocher(self, parent, texte, cle, apres=None):
@@ -1574,16 +1585,21 @@ class Reglages(ttk.Frame):
             self.changer(cle, v.get())
             if apres:
                 apres()
-        ttk.Checkbutton(parent, text=texte, variable=v, command=fait).pack(anchor="w", pady=2)
+        b = ttk.Checkbutton(parent, text=texte, variable=v, command=fait)
+        b.pack(anchor="w", pady=2)
+        return b
 
     def onglet_acces(self, nb):
         f = ttk.Frame(nb, padding=12)
         a = ttk.LabelFrame(f, text="La personne choisit", padding=8)
         a.pack(fill="x")
         v = tk.StringVar(value=self.r["mode"])
+
+        def mode_choisi():
+            self.changer("mode", v.get())
+            self.griser()
         for cle, texte in MODES:
-            ttk.Radiobutton(a, text=texte, value=cle, variable=v,
-                            command=lambda: self.changer("mode", v.get())).pack(anchor="w", pady=1)
+            ttk.Radiobutton(a, text=texte, value=cle, variable=v, command=mode_choisi).pack(anchor="w", pady=1)
 
         c = ttk.LabelFrame(f, text="Défilement et contacts", padding=8)
         c.pack(fill="x", pady=(8, 0))
@@ -1591,28 +1607,38 @@ class Reglages(ttk.Frame):
         l1 = ttk.Frame(c)
         l1.pack(anchor="w")
         for cle, texte in (("case", "Symbole par symbole (le plus simple)"), ("ligne", "Ligne, puis symbole (plus rapide)")):
-            ttk.Radiobutton(l1, text=texte, value=cle, variable=w,
-                            command=lambda: self.changer("balayage", w.get())).pack(side="left", padx=(0, 16))
-        self.case_a_cocher(c, "Dire chaque symbole tout bas pendant le défilement", "scan_voix")
+            b1 = ttk.Radiobutton(l1, text=texte, value=cle, variable=w,
+                                 command=lambda: self.changer("balayage", w.get()))
+            b1.pack(side="left", padx=(0, 16))
+            self.selon_mode.append((b1, ("un", "deux")))
+        self.selon_mode.append((self.case_a_cocher(
+            c, "Dire chaque symbole tout bas pendant le défilement", "scan_voix"), ("un", "deux")))
         l2 = ttk.Frame(c)
         l2.pack(anchor="w", pady=(4, 0))
         for cle, nom in (("touche_a", "Contact pour avancer"), ("touche_b", "Contact pour choisir")):
-            ttk.Label(l2, text=nom + " :").pack(side="left")
+            n2 = ttk.Label(l2, text=nom + " :")
+            n2.pack(side="left")
             b2 = ttk.Button(l2, text=NOMS_TOUCHES.get(self.r[cle], self.r[cle]), width=14)
             b2.configure(command=lambda c_=cle, b_=b2: self.apprendre(c_, b_))
             b2.pack(side="left", padx=(6, 18))
-        ttk.Label(c, style="Note.TLabel",
-                  text="Avec deux contacts, le clic gauche avance et le clic droit choisit. "
-                       "Avec un seul contact, n'importe quelle touche ou clic convient.").pack(anchor="w", pady=(4, 0))
+            self.selon_mode += [(n2, ("deux",)), (b2, ("deux",))]
+        note = ttk.Label(c, style="Note.TLabel",
+                         text="Avec deux contacts, le clic gauche avance et le clic droit choisit. "
+                              "Avec un seul contact, n'importe quelle touche ou clic convient.")
+        note.pack(anchor="w", pady=(4, 0))
+        self.selon_mode.append((note, ("un", "deux")))
 
         return f
 
     def onglet_temps(self, nb):
         f = ttk.Frame(nb, padding=12)
-        self.curseur(f, "Temps du cadre sur chaque symbole", "vitesse", 0.5, 8)
-        self.curseur(f, "Temps à rester sur un symbole sans cliquer", "attente", 0.5, 5)
-        self.curseur(f, "Ignorer un nouvel appui pendant", "anti_rebond", 0, 3)
+        self.curseur(f, "Temps du cadre sur chaque symbole", "vitesse", 0.5, 8, modes=("un",))
+        self.curseur(f, "Temps à rester sur un symbole sans cliquer", "attente", 0.5, 5, modes=("attente",))
+        self.curseur(f, "Ignorer un nouvel appui pendant", "anti_rebond", 0, 3, modes=("direct", "un", "deux"))
         self.curseur(f, "Laisser le symbole choisi en grand encore", "affichage", 0.5, 10)
+        ttk.Label(f, style="Note.TLabel",
+                  text="En gris : ce qui ne sert pas avec la façon de choisir actuelle (onglet Comment choisir)."
+                  ).pack(anchor="w", pady=(8, 0))
         return f
 
     def onglet_ecran(self, nb):
