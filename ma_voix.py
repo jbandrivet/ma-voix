@@ -7,7 +7,8 @@ Se pilote au toucher, en restant sur un symbole, ou avec un ou deux contacts
 (le cadre orange défile, comme dans ACAT d'Intel).
 
 Les réglages de l'aidant s'ouvrent avec Ctrl+Maj+A, ou en restant appuyé
-5 secondes en haut à droite de l'écran.
+5 secondes en haut à droite de l'écran. La petite flèche au même endroit
+sert à sortir du logiciel : elle demande un code à 4 chiffres.
 """
 import array
 import atexit
@@ -34,7 +35,7 @@ from ctypes import POINTER, byref, c_double, c_char_p, c_int, c_ubyte, c_uint, c
 from functools import lru_cache
 from io import BytesIO
 
-VERSION = "1.7"
+VERSION = "1.8"
 NOM_PAQUET = "ma-voix"
 
 DEPOT = "jbandrivet/ma-voix"
@@ -101,9 +102,12 @@ REGLAGES = {
     "attente": 1.5, "anti_rebond": 0.4, "touche_a": "space", "touche_b": "Return",
     "colonnes": 3, "lignes": 3, "ecrire": False, "affichage": 2.0, "retour_accueil": True, "plein_ecran": True,
     "voix": "siwis", "genre": "m", "lenteur": 1.3, "volume": 100, "premier_lancement": True,
+    "code": "0000",
 }
 TOURS_AVANT_ACCUEIL = 3     # tours de défilement sans choix avant de revenir à l'accueil
 DUREE_COIN = 5000           # ms d'appui en haut à droite pour ouvrir les réglages
+DUREE_CODE = 20000          # ms sans rien taper avant que le pavé du code se referme : la personne
+                            # ne doit pas rester sans ses symboles
 DELAI_ARRET = 2000          # ms avant de pouvoir couper l'alarme : des appuis répétés dans la panique
                             # ne doivent pas couper l'appel à l'aide
 
@@ -538,6 +542,21 @@ def bandeau(w, h):
     return im
 
 
+def bouton_sortie(t):
+    """Petit bouton : une flèche qui passe une porte."""
+    k = 4
+    s = t * k
+    im = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    im.paste(degrade(s, s, "#FFFFFF", "#E6DFD6"), (0, 0), forme(s, s, s // 6, False))
+    d = ImageDraw.Draw(im)
+    brun, e = rgb(BRUN_BAS), int(s * .08)
+    d.line([(s * .50, s * .22), (s * .24, s * .22), (s * .24, s * .78), (s * .50, s * .78)],
+           fill=brun, width=e, joint="curve")
+    d.line([(s * .40, s * .50), (s * .68, s * .50)], fill=brun, width=e)
+    d.polygon([(s * .62, s * .33), (s * .84, s * .50), (s * .62, s * .67)], fill=brun)
+    return im.resize((t, t), Image.LANCZOS)
+
+
 def icone(t):
     """Une bulle de parole orange avec un sourire."""
     k = 4
@@ -760,14 +779,21 @@ def style_human(root):
                  fieldbackground="#FFFFFF", focuscolor=SEL, insertcolor=FG, arrowcolor="#3C3C3C",
                  font=("DejaVu Sans", 10))
     st.map(".", background=[("disabled", BG), ("active", "#F6F3F0")], foreground=[("disabled", "#9A938B")])
-    st.configure("TButton", padding=(10, 5), relief="raised")
+    # Gros boutons : l'aidant règle souvent au doigt, sur une tablette
+    st.configure("TButton", padding=(16, 10), relief="raised", font=("DejaVu Sans", 12))
+    for genre in ("TRadiobutton", "TCheckbutton"):
+        st.configure(genre, font=("DejaVu Sans", 11), indicatorsize=20, indicatormargin=(2, 3, 10, 3), padding=(2, 3))
+    st.configure("TScale", sliderthickness=26, sliderlength=40, arrowsize=26)
+    st.configure("TScrollbar", arrowsize=24, width=24)
     st.map("TButton", background=[("pressed", "#D9D1C7"), ("active", "#F9F7F4")],
            bordercolor=[("focus", "#B88A5C")])
     st.configure("TNotebook", background=BG, tabmargins=(6, 6, 6, 0), bordercolor=BORD)
-    st.configure("TNotebook.Tab", padding=(14, 6), background="#DDD6CD", bordercolor=BORD)
+    st.configure("TNotebook.Tab", padding=(18, 10), background="#DDD6CD", bordercolor=BORD,
+                 font=("DejaVu Sans", 12))
     st.map("TNotebook.Tab", background=[("selected", BG), ("active", "#ECE7E1")],
-           expand=[("selected", (1, 2, 1, 0))])
-    st.configure("Treeview", rowheight=26, background="#FFFFFF", fieldbackground="#FFFFFF", bordercolor=BORD)
+           expand=[("selected", (1, 2, 1, 0))],
+           padding=[("selected", (18, 12))])
+    st.configure("Treeview", rowheight=36, background="#FFFFFF", fieldbackground="#FFFFFF", bordercolor=BORD)
     st.map("Treeview", background=[("selected", SEL)], foreground=[("selected", "#FFFFFF")])
     st.configure("Symboles.Treeview", rowheight=54)
     st.configure("TEntry", padding=(4, 3))
@@ -775,9 +801,66 @@ def style_human(root):
     st.configure("TLabelframe.Label", background=BG, font=("DejaVu Sans", 10, "bold"))
     st.configure("Note.TLabel", foreground="#6B5D4D")
     st.configure("Alerte.TLabel", foreground="#A40000")
+    st.configure("Code.TButton", font=("DejaVu Sans", 22, "bold"), padding=(6, 12))
     st.configure("Maj.TButton", background=SEL, foreground="#FFFFFF", bordercolor="#B85F15")
     st.map("Maj.TButton", background=[("pressed", "#B85F15"), ("active", "#F09A50")],
            foreground=[("active", "#FFFFFF")])
+
+
+class PaveCode(tk.Frame):
+    """Demande le code pour sortir, par-dessus les symboles. Des boutons ttk : ils répondent au doigt."""
+
+    def __init__(self, app):
+        super().__init__(app.root, bg=BRUN_BAS, padx=3, pady=3)
+        self.app = app
+        self.saisie = ""
+        self.job = None
+        c = ttk.Frame(self, padding=14)
+        c.pack()
+        ttk.Label(c, text="Code pour sortir", font=("DejaVu Sans", 13, "bold")).grid(row=0, column=0, columnspan=3)
+        self.points = ttk.Label(c, font=("DejaVu Sans", 26))
+        self.points.grid(row=1, column=0, columnspan=3, pady=(4, 8))
+        for n, t in enumerate("123456789✕0←"):
+            action = {"✕": app.fermer_code, "←": self.effacer}.get(t, lambda t_=t: self.chiffre(t_))
+            ttk.Button(c, text=t, width=3, style="Code.TButton", takefocus=0, command=action
+                       ).grid(row=2 + n // 3, column=n % 3, padx=4, pady=4)
+        self.montrer()
+        self.place(relx=0.5, rely=0.5, anchor="center")
+
+    def destroy(self):
+        self.after_cancel(self.job)     # sinon il refermerait le pavé suivant
+        super().destroy()
+
+    def montrer(self, faux=False):
+        self.points.configure(text=" ".join("●" * len(self.saisie) + "○" * (4 - len(self.saisie))),
+                              foreground="#A40000" if faux else FG)
+        if self.job:
+            self.after_cancel(self.job)
+        self.job = self.after(DUREE_CODE, self.app.fermer_code)
+
+    def chiffre(self, c):
+        self.saisie += c
+        if len(self.saisie) < 4:
+            self.montrer()
+        elif self.saisie == self.app.r["code"]:
+            self.app.quitter()
+        else:                       # faux : points vides et rouges
+            self.saisie = ""
+            self.montrer(faux=True)
+
+    def effacer(self):
+        self.saisie = self.saisie[:-1]
+        self.montrer()
+
+    def touche(self, e):
+        if e.char and e.char in "0123456789":
+            self.chiffre(e.char)
+        elif 10 <= e.keycode <= 19:     # la rangée des chiffres d'un clavier français, sans Maj
+            self.chiffre(str((e.keycode - 9) % 10))
+        elif e.keysym == "BackSpace":
+            self.effacer()
+        elif e.keysym == "Escape":
+            self.app.fermer_code()
 
 
 class Appli:
@@ -802,6 +885,7 @@ class Appli:
         self.marques = []
         self.confirmation = False
         self.panneau = None
+        self.pave = None            # le pavé du code, quand il est ouvert
         self.apprendre = None
         self.dernier_contact = 0.0
         self.touches = {}
@@ -887,6 +971,9 @@ class Appli:
         W, _H, bh, *_ = self.geometrie()
         self.photos["bandeau"] = ImageTk.PhotoImage(bandeau(W, bh))
         self.canvas.create_image(0, 0, anchor="nw", image=self.photos["bandeau"])
+        sx, sy, st = self.rectangle_sortie()
+        self.photos["sortie"] = ImageTk.PhotoImage(bouton_sortie(st))
+        self.canvas.create_image(sx, sy, anchor="nw", image=self.photos["sortie"])
         if image:
             t = bh - 12
             pastille = Image.new("RGBA", (t, t), (255, 255, 255, 0))
@@ -1040,7 +1127,7 @@ class Appli:
         return [[i] for i in pleines]
 
     def demarrer_scan(self):
-        if self.r["mode"] not in ("un", "deux"):
+        if self.r["mode"] not in ("un", "deux") or self.pave:
             return
         self.groupes = self.groupes_depart()
         self.gi, self.tours, self.sous_groupe = 0, 0, False
@@ -1083,6 +1170,8 @@ class Appli:
 
     def contact(self, quoi):
         """quoi : 'A' pour le premier contact, 'B' pour le second, None pour tout le reste."""
+        if self.pave:
+            return
         if self.panneau is None and self.arret and self.r["mode"] in ("un", "deux") and quoi:
             self.arreter()
             return
@@ -1099,11 +1188,19 @@ class Appli:
             self.dernier_contact = maintenant
             self.avancer() if quoi == "A" else self.choisir()
 
+    def rectangle_sortie(self):
+        W, _H, bh, *_ = self.geometrie()
+        t = int(bh * 0.65)
+        return W - t - 12, (bh - 4 - t) // 2, t
+
     def _dans_le_coin(self, x, y):
         W, _H, bh, *_ = self.geometrie()
-        return x > W - 110 and y < bh
+        return x > min(W - 110, self.rectangle_sortie()[0] - 8) and y < bh
 
     def _appui(self, e):
+        if self.pave:                   # toucher à côté du pavé le referme
+            self.fermer_code()
+            return
         if self._dans_le_coin(e.x, e.y):
             self.job_coin = self.root.after(DUREE_COIN, self.ouvrir_reglages)
             return
@@ -1121,10 +1218,34 @@ class Appli:
             self.dernier_contact = maintenant
             self.activer(i)
 
-    def _relache(self, _e):
+    def _relache(self, e):
         if self.job_coin:
             self.root.after_cancel(self.job_coin)
             self.job_coin = None
+            # Appui court sur la flèche : sortir. Appui de 5 secondes : les réglages.
+            if e is not None and e.x >= self.rectangle_sortie()[0] - 8 and self._dans_le_coin(e.x, e.y):
+                self.ouvrir_code()
+
+    # ---- sortir avec le code
+
+    def ouvrir_code(self):
+        if self.pave or self.panneau is not None:
+            return
+        self._annuler_scan()
+        self._attente_zero()
+        if self.job_arret_att:
+            self.root.after_cancel(self.job_arret_att)
+            self.job_arret_att = None
+        self.pave = PaveCode(self)      # une alarme en cours continue de sonner dessous
+
+    def fermer_code(self):
+        if not self.pave:
+            return
+        self.pave.destroy()
+        self.pave = None
+        self.dernier_contact = time.monotonic()     # ce même appui ne choisit rien
+        if not self.confirmation and self.panneau is None:
+            self.afficher()             # le défilement repart
 
     def _touche(self, e):
         k = e.keysym
@@ -1142,6 +1263,9 @@ class Appli:
         if self.apprendre:
             self.apprendre(k)
             return
+        if self.pave:
+            self.pave.touche(e)
+            return
         if self.r["mode"] == "un":
             self.contact("A")
         else:
@@ -1155,6 +1279,8 @@ class Appli:
     # ---- choisir sans cliquer
 
     def _mouvement(self, e):
+        if self.pave:
+            return
         if self.r["mode"] == "attente" and self.arret and self.panneau is None:
             dedans = self.dans_arret(e.x, e.y)
             if dedans and not self.job_arret_att:
@@ -1205,6 +1331,9 @@ class Appli:
         if self.panneau is not None:
             return
         self._relache(None)
+        if self.pave:
+            self.pave.destroy()
+            self.pave = None
         self._annuler_scan()
         self._attente_zero()
         self._oublier_arret()
@@ -1275,6 +1404,7 @@ class Reglages(ttk.Frame):
         nb = ttk.Notebook(self)
         nb.pack(fill="both", expand=True, padx=10, pady=(6, 0))
         nb.add(self.onglet_acces(nb), text="Comment choisir")
+        nb.add(self.onglet_temps(nb), text="Temps")
         nb.add(self.onglet_ecran(nb), text="Écran")
         nb.add(self.onglet_voix(nb), text="Voix")
         nb.add(Editeur(nb, app), text="Symboles")
@@ -1330,7 +1460,7 @@ class Reglages(ttk.Frame):
 
     def curseur(self, parent, texte, cle, mini, maxi, unite="s", pas=0.1):
         ligne = ttk.Frame(parent)
-        ligne.pack(fill="x", pady=3)
+        ligne.pack(fill="x", pady=5)
         ttk.Label(ligne, text=texte, width=44).pack(side="left")
         val = ttk.Label(ligne, width=8, anchor="e")
         val.pack(side="right")
@@ -1365,13 +1495,6 @@ class Reglages(ttk.Frame):
             ttk.Radiobutton(a, text=texte, value=cle, variable=v,
                             command=lambda: self.changer("mode", v.get())).pack(anchor="w", pady=1)
 
-        b = ttk.LabelFrame(f, text="Temps", padding=8)
-        b.pack(fill="x", pady=(8, 0))
-        self.curseur(b, "Temps du cadre sur chaque symbole", "vitesse", 0.5, 8)
-        self.curseur(b, "Temps à rester sur un symbole sans cliquer", "attente", 0.5, 5)
-        self.curseur(b, "Ignorer un nouvel appui pendant", "anti_rebond", 0, 3)
-        self.curseur(b, "Laisser le symbole choisi en grand encore", "affichage", 0.5, 10)
-
         c = ttk.LabelFrame(f, text="Défilement et contacts", padding=8)
         c.pack(fill="x", pady=(8, 0))
         w = tk.StringVar(value=self.r["balayage"])
@@ -1394,6 +1517,14 @@ class Reglages(ttk.Frame):
 
         return f
 
+    def onglet_temps(self, nb):
+        f = ttk.Frame(nb, padding=12)
+        self.curseur(f, "Temps du cadre sur chaque symbole", "vitesse", 0.5, 8)
+        self.curseur(f, "Temps à rester sur un symbole sans cliquer", "attente", 0.5, 5)
+        self.curseur(f, "Ignorer un nouvel appui pendant", "anti_rebond", 0, 3)
+        self.curseur(f, "Laisser le symbole choisi en grand encore", "affichage", 0.5, 10)
+        return f
+
     def onglet_ecran(self, nb):
         d = ttk.Frame(nb, padding=12)
         l3 = ttk.Frame(d)
@@ -1413,6 +1544,29 @@ class Reglages(ttk.Frame):
         v2 = tk.BooleanVar(value=os.path.exists(F_AUTOSTART))
         ttk.Checkbutton(d, text="Lancer au démarrage de l'ordinateur", variable=v2,
                         command=lambda: self.demarrage(v2.get())).pack(anchor="w", pady=2)
+
+        s = ttk.LabelFrame(d, text="Sortir du logiciel", padding=8)
+        s.pack(fill="x", pady=(10, 0))
+        ttk.Label(s, style="Note.TLabel",
+                  text="La petite flèche en haut à droite de l'écran demande ce code avant de fermer Ma Voix."
+                  ).pack(anchor="w")
+        l4 = ttk.Frame(s)
+        l4.pack(anchor="w", pady=(6, 0))
+        ttk.Label(l4, text="Code à 4 chiffres :").pack(side="left", padx=(0, 8))
+        code = tk.StringVar(value=self.r["code"])
+        etat = ttk.Label(l4, style="Note.TLabel")
+
+        def code_change(*_):
+            if len(code.get()) == 4:
+                self.changer("code", code.get())
+                etat.configure(text="Code enregistré", style="Note.TLabel")
+            else:
+                etat.configure(text=f"Il faut 4 chiffres. Le code reste {self.r['code']}.", style="Alerte.TLabel")
+        code.trace_add("write", code_change)
+        permis = self.register(lambda v: len(v) <= 4 and all(x in "0123456789" for x in v))
+        ttk.Entry(l4, textvariable=code, width=6, font=("DejaVu Sans", 14), justify="center",
+                  validate="key", validatecommand=(permis, "%P")).pack(side="left")
+        etat.pack(side="left", padx=10)
         return d
 
     def apprendre(self, cle, bouton):
@@ -1496,11 +1650,12 @@ class Editeur(ttk.Frame):
         g = ttk.Frame(self)
         g.pack(side="left", fill="y")
         ttk.Label(g, text="Écrans").pack(anchor="w")
-        self.pages = ttk.Treeview(g, show="tree", selectmode="browse", height=12)
+        # En bas d'abord : il reste visible sur un petit écran
+        ttk.Button(g, text="Remettre tout d'origine", command=self.remettre).pack(side="bottom", fill="x", pady=(6, 0))
+        self.pages = ttk.Treeview(g, show="tree", selectmode="browse", height=7)
         self.pages.column("#0", width=200)
-        self.pages.pack(fill="y", expand=True)
+        self.pages.pack(fill="both", expand=True)
         self.pages.bind("<<TreeviewSelect>>", self._page_choisie)
-        ttk.Button(g, text="Remettre tout d'origine", command=self.remettre).pack(fill="x", pady=(6, 0))
 
         m = ttk.Frame(self)
         m.pack(side="left", fill="both", expand=True, padx=10)
@@ -1516,22 +1671,33 @@ class Editeur(ttk.Frame):
 
         d = ttk.Frame(self, width=270)
         d.pack(side="left", fill="y")
-        self.apercu = ttk.Label(d, anchor="center")
-        self.apercu.pack(pady=(0, 6))
+        haut = ttk.Frame(d)
+        haut.pack(fill="x", pady=(0, 6))
+        self.apercu = ttk.Label(haut, anchor="center")
+        self.apercu.pack(side="left")
+        cote = ttk.Frame(haut)
+        cote.pack(side="right", padx=(8, 0))
+        ttk.Button(cote, text="Écouter", command=self.ecouter).pack(fill="x")
+        ttk.Button(cote, text="Supprimer", command=self.supprimer).pack(fill="x", pady=(8, 0))
         ttk.Label(d, text="Phrase dite à voix haute :").pack(anchor="w")
         self.v_texte = tk.StringVar()
         e = ttk.Entry(d, textvariable=self.v_texte, width=32)
         e.pack(fill="x")
         e.bind("<FocusOut>", lambda _e: self.enregistrer_texte())
         e.bind("<Return>", lambda _e: self.enregistrer_texte())
-        for texte, cmd in (("Écouter", self.ecouter),
-                           ("Mettre une photo ou une image…", self.image_fichier),
+        for texte, cmd in (("Mettre une photo ou une image…", self.image_fichier),
                            ("Chercher un symbole sur internet…", self.image_internet),
-                           ("Monter", lambda: self.deplacer(-1)), ("Descendre", lambda: self.deplacer(1)),
+                           (("Monter", lambda: self.deplacer(-1)), ("Descendre", lambda: self.deplacer(1))),
                            ("Ajouter un symbole", self.ajouter),
-                           ("Ajouter un écran", lambda: self.ajouter(dossier=True)),
-                           ("Supprimer", self.supprimer)):
-            ttk.Button(d, text=texte, command=cmd).pack(fill="x", pady=(5, 0))
+                           ("Ajouter un écran", lambda: self.ajouter(dossier=True))):
+            if isinstance(texte, tuple):        # deux boutons côte à côte
+                ligne = ttk.Frame(d)
+                ligne.pack(fill="x", pady=(5, 0))
+                for n, (t, c) in enumerate((texte, cmd)):
+                    ligne.columnconfigure(n, weight=1, uniform="b")
+                    ttk.Button(ligne, text=t, command=c, width=1).grid(row=0, column=n, sticky="ew", padx=(5 * n, 0))
+            else:
+                ttk.Button(d, text=texte, command=cmd).pack(fill="x", pady=(5, 0))
         self.remplir_pages()
 
     def remplir_pages(self):
@@ -1589,9 +1755,9 @@ class Editeur(ttk.Frame):
         self.courant = it
         if it:
             self.v_texte.set(phrase(it, self.app.r))
-            im = Image.new("RGBA", (160, 160), (255, 255, 255, 255))
-            p = picto(chemin_image(it["image"]), 150, 150)
-            im.alpha_composite(p, ((160 - p.width) // 2, (160 - p.height) // 2))
+            im = Image.new("RGBA", (110, 110), (255, 255, 255, 255))
+            p = picto(chemin_image(it["image"]), 102, 102)
+            im.alpha_composite(p, ((110 - p.width) // 2, (110 - p.height) // 2))
             self._apercu = ImageTk.PhotoImage(im)
             self.apercu.configure(image=self._apercu)
 
@@ -1780,7 +1946,7 @@ class FenetreMaj(tk.Toplevel):
         self.app = reglages.app
         self.title("Mise à jour de Ma Voix")
         self.configure(bg=BG)
-        self.geometry("440x130")
+        self.geometry("460x170")
         self.resizable(False, False)
         self.transient(reglages.winfo_toplevel())
         self.protocol("WM_DELETE_WINDOW", lambda: None)     # on ne coupe pas une installation
